@@ -75,6 +75,7 @@ export class DwmOverlayController extends EventEmitter {
   private currentTitle = "";
   private isInitialized = false;
   private isDisposed = false;
+  private quitHookInstalled = false;
 
   attachByTitle(
     electronWindow: BrowserWindow | undefined,
@@ -106,20 +107,26 @@ export class DwmOverlayController extends EventEmitter {
     });
     this.watcher = proc;
 
-    proc.on("error", () => {
+    proc.on("error", (err) => {
+      if (this.watcher !== proc) return;
       this.watcher = undefined;
       this.isInitialized = false;
+      this.emit("error", err);
     });
     proc.stdin.on("error", () => {
       // Ignore EPIPE when child exits concurrently with a command write.
     });
 
-    app.once("before-quit", () => {
-      this.dispose();
-    });
+    if (!this.quitHookInstalled) {
+      this.quitHookInstalled = true;
+      app.once("before-quit", () => {
+        this.dispose();
+      });
+    }
 
     proc.stdout.setEncoding("utf8");
     proc.stdout.on("data", (chunk: string) => {
+      if (this.watcher !== proc) return;
       this.stdoutBuffer += chunk;
       let newlineIdx = this.stdoutBuffer.indexOf("\n");
       while (newlineIdx !== -1) {
@@ -133,6 +140,7 @@ export class DwmOverlayController extends EventEmitter {
     });
 
     proc.on("exit", () => {
+      if (this.watcher !== proc) return;
       this.watcher = undefined;
       this.stdoutBuffer = "";
       if (!this.isDisposed) {
@@ -188,15 +196,17 @@ export class DwmOverlayController extends EventEmitter {
       return;
     }
 
-    const dipBounds = screen.screenToDipRect(
-      this.electronWindow,
-      this.targetBounds,
-    );
+    const tl = screen.screenToDipPoint({
+      x: this.targetBounds.x,
+      y: this.targetBounds.y,
+    });
+    const display = screen.getDisplayNearestPoint(tl);
+    const scale = display.scaleFactor || 1;
     this.electronWindow.setBounds({
-      x: dipBounds.x,
-      y: dipBounds.y,
-      width: Math.max(1, dipBounds.width),
-      height: Math.max(1, dipBounds.height),
+      x: tl.x,
+      y: tl.y,
+      width: Math.max(1, Math.round(this.targetBounds.width / scale)),
+      height: Math.max(1, Math.round(this.targetBounds.height / scale)),
     });
   }
 
@@ -257,9 +267,7 @@ export class DwmOverlayController extends EventEmitter {
       this.isAttached = true;
       this.updateOverlayBounds();
       this.emit("attach", { hasAccess: undefined, isFullscreen: msg.isFullscreen });
-    }
-
-    if (
+    } else if (
       msg.onActiveTag &&
       (msg.bounds.x !== prevBounds.x ||
         msg.bounds.y !== prevBounds.y ||

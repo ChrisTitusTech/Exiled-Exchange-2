@@ -48,7 +48,7 @@ When running on `dwm-titus` (X11), Exiled Exchange 2 automatically uses the nati
    { title="Exiled Exchange 2 Overlay", alwaysontop=1 },
    ```
 2. Optional (`picom`): add `"name = 'Exiled Exchange 2 Overlay'"` to `shadow-exclude`, `blur-background-exclude`, `rounded-corners-exclude`, and `fade-exclude` in `~/.config/picom/picom.conf` to avoid fade/shadow artifacts.
-3. GPU acceleration is enabled on Linux by default; pass `--disable-gpu` or set `EE2_DISABLE_GPU=1` if you need software rendering.
+3. GPU acceleration is enabled by default for detected `dwm` X11 sessions (other Linux desktops remain software-rendered unless enabled with `--enable-gpu` or `EE2_ENABLE_GPU=1`); pass `--disable-gpu` or set `EE2_DISABLE_GPU=1` if you need software rendering on `dwm`.
 
 ### Acknowledgments
 

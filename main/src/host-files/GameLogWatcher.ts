@@ -40,13 +40,14 @@ interface WatchState {
   isReading: boolean;
   readBuff: Buffer;
   watcher: FSWatcher | null;
-  usingPolling: boolean;
+  pollListener: (() => void) | null;
 }
 
 export class GameLogWatcher {
   private _wantedPath: string | null = null;
   private generation = 0;
   private isReopening = false;
+  private recoveryPoll: { path: string; listener: () => void } | null = null;
   get actualPath() {
     return this._state?.path ?? null;
   }
@@ -78,19 +79,27 @@ export class GameLogWatcher {
   async restart(logFile: string, readLog: boolean) {
     if (!readLog) {
       this.logger.write("info [GameLogWatcher] disabled");
+      this._wantedPath = null;
       await this.closeState();
       return;
     }
 
-    if (this._wantedPath !== logFile) {
-      this._wantedPath = logFile;
-      await this.closeState();
-    } else {
+    if (this._wantedPath === logFile) {
+      return;
+    }
+
+    this._wantedPath = logFile;
+    const gen = ++this.generation;
+    await this.closeState(false);
+    if (gen !== this.generation || this._wantedPath === null) {
       return;
     }
 
     if (!logFile.length) {
       const guessedPath = await guessFileLocation(POSSIBLE_PATH);
+      if (gen !== this.generation || this._wantedPath === null) {
+        return;
+      }
       if (guessedPath) {
         logFile = guessedPath;
       } else {
@@ -109,7 +118,6 @@ export class GameLogWatcher {
     }
 
     try {
-      const gen = this.generation;
       const file = await fs.open(logFile, "r");
       const stats = await file.stat();
       if (gen !== this.generation || this._wantedPath === null) {
@@ -129,7 +137,18 @@ export class GameLogWatcher {
     ino: number,
   ): WatchState {
     let watcher: FSWatcher | null = null;
-    let usingPolling = false;
+    let pollListener: (() => void) | null = null;
+    const startPolling = (target: WatchState | null) => {
+      if (pollListener) return;
+      const listener = () => {
+        this.handleFileChange();
+      };
+      pollListener = listener;
+      if (target) {
+        target.pollListener = listener;
+      }
+      watchFile(logFile, { interval: 450 }, listener);
+    };
     try {
       watcher = watch(logFile, { persistent: false }, (eventType) => {
         if (eventType === "rename") {
@@ -140,20 +159,14 @@ export class GameLogWatcher {
       });
       const createdWatcher = watcher;
       createdWatcher.on("error", () => {
-        if (this._state?.watcher === createdWatcher && !this._state.usingPolling) {
+        if (this._state?.watcher === createdWatcher && !this._state.pollListener) {
           this._state.watcher = null;
           createdWatcher.close();
-          this._state.usingPolling = true;
-          watchFile(logFile, { interval: 450 }, () => {
-            this.handleFileChange();
-          });
+          startPolling(this._state);
         }
       });
     } catch {
-      usingPolling = true;
-      watchFile(logFile, { interval: 450 }, () => {
-        this.handleFileChange();
-      });
+      startPolling(null);
     }
     return {
       path: logFile,
@@ -163,7 +176,7 @@ export class GameLogWatcher {
       isReading: false,
       readBuff: Buffer.allocUnsafe(64 * 1024),
       watcher,
-      usingPolling,
+      pollListener,
     };
   }
 
@@ -189,33 +202,55 @@ export class GameLogWatcher {
         return;
       }
       const nextOffset =
-        stats.ino === prevIno && stats.size >= prevOffset ? prevOffset : 0;
+        stats.ino !== 0 && stats.ino === prevIno && stats.size >= prevOffset
+          ? prevOffset
+          : 0;
       this._state = this.buildWatchState(logFile, file, nextOffset, stats.ino);
       this.handleFileChange();
     } catch {
       if (gen === this.generation && this._wantedPath !== null) {
-        let reopened = false;
-        watchFile(logFile, { interval: 450 }, async () => {
-          if (reopened || gen !== this.generation || this._wantedPath === null) {
-            unwatchFile(logFile);
+        let attempting = false;
+        let finished = false;
+        const recoveryListener = async () => {
+          if (
+            finished ||
+            attempting ||
+            gen !== this.generation ||
+            this._wantedPath === null
+          ) {
+            if (gen !== this.generation || this._wantedPath === null) {
+              unwatchFile(logFile, recoveryListener);
+              if (this.recoveryPoll?.listener === recoveryListener) {
+                this.recoveryPoll = null;
+              }
+            }
             return;
           }
+          attempting = true;
           try {
             const file = await fs.open(logFile, "r");
             const stats = await file.stat();
             if (
-              reopened ||
+              finished ||
               gen !== this.generation ||
               this._wantedPath === null
             ) {
               await file.close().catch(() => {});
-              unwatchFile(logFile);
+              unwatchFile(logFile, recoveryListener);
+              if (this.recoveryPoll?.listener === recoveryListener) {
+                this.recoveryPoll = null;
+              }
               return;
             }
-            reopened = true;
-            unwatchFile(logFile);
+            finished = true;
+            unwatchFile(logFile, recoveryListener);
+            if (this.recoveryPoll?.listener === recoveryListener) {
+              this.recoveryPoll = null;
+            }
             const nextOffset =
-              stats.ino === prevIno && stats.size >= prevOffset
+              stats.ino !== 0 &&
+              stats.ino === prevIno &&
+              stats.size >= prevOffset
                 ? prevOffset
                 : 0;
             this._state = this.buildWatchState(
@@ -227,8 +262,12 @@ export class GameLogWatcher {
             this.handleFileChange();
           } catch {
             // File still absent during rotation; retry on next poll tick.
+          } finally {
+            attempting = false;
           }
-        });
+        };
+        this.recoveryPoll = { path: logFile, listener: recoveryListener };
+        watchFile(logFile, { interval: 450 }, recoveryListener);
         this.logger.write(
           "warn [GameLogWatcher] Log file rotated; polling until recreated.",
         );
@@ -242,14 +281,18 @@ export class GameLogWatcher {
     if (bumpGeneration) {
       this.generation += 1;
     }
+    if (this.recoveryPoll) {
+      unwatchFile(this.recoveryPoll.path, this.recoveryPoll.listener);
+      this.recoveryPoll = null;
+    }
     if (!this._state) return;
     const state = this._state;
     this._state = null;
     if (state.watcher) {
       state.watcher.close();
     }
-    if (state.usingPolling) {
-      unwatchFile(state.path);
+    if (state.pollListener) {
+      unwatchFile(state.path, state.pollListener);
     }
     try {
       await state.file.close();

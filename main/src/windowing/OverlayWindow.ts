@@ -303,7 +303,9 @@ export class OverlayWindow {
     if (this.isInteractable && !this.isActivating) {
       this.isInteractable = false;
       this.clearActivating();
-      this.window?.setIgnoreMouseEvents(true);
+      if (this.window && !this.window.isDestroyed()) {
+        this.window.setIgnoreMouseEvents(true);
+      }
       this.server.sendEventTo("broadcast", {
         name: "MAIN->OVERLAY::focus-change",
         payload: {
@@ -313,6 +315,11 @@ export class OverlayWindow {
         },
       });
       this.syncWindowVisibility();
+    } else if (
+      !this.poeWindow.targetHasFocus &&
+      !this.poeWindow.overlayHasFocus
+    ) {
+      this.syncWindowVisibility();
     }
   };
 
@@ -321,7 +328,9 @@ export class OverlayWindow {
     if (!isVisible) {
       this.isInteractable = false;
       this.clearActivating();
-      this.window?.setIgnoreMouseEvents(true);
+      if (this.window && !this.window.isDestroyed()) {
+        this.window.setIgnoreMouseEvents(true);
+      }
       this.server.sendEventTo("broadcast", {
         name: "MAIN->OVERLAY::focus-change",
         payload: {

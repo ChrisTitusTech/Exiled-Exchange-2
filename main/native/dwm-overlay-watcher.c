@@ -104,6 +104,7 @@ static void emit_detach(void) {
   last_emitted_on_active_tag = false;
   last_emitted_focused = false;
   last_emitted_overlay_focused = false;
+  pending_activate = false;
 }
 
 static void emit_window_state(const char *event_type, Window wid, Bounds bounds,
@@ -615,6 +616,9 @@ static void evaluate_state(bool force_emit) {
 
   bool is_fs = get_is_fullscreen(target_win);
   bool on_active_tag = compute_on_active_tag(target_win, bounds, is_viewable);
+  if (!on_active_tag) {
+    pending_activate = false;
+  }
   bool focused = false;
   bool overlay_focused = false;
   get_focus_flags(target_win, on_active_tag, &focused, &overlay_focused);

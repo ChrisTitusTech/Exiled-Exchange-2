@@ -84,6 +84,14 @@ export class GameWindow extends EventEmitter {
         this.dwmController.on("overlay-focus-lost", () => {
           this.emit("overlay-focus-lost");
         });
+        this.dwmController.on("error", () => {
+          // Watcher failed to start or reported an X11 error; keep game state safe.
+          if (this._isOnActiveTag) {
+            this._isOnActiveTag = false;
+            this.emit("tag-visibility", false);
+          }
+          this.isActive = false;
+        });
         this.dwmController.on("detach", () => {
           if (this._isOnActiveTag) {
             this._isOnActiveTag = false;
