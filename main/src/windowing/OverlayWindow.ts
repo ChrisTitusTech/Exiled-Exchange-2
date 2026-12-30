@@ -1,8 +1,6 @@
 import path from "path";
 import { BrowserWindow, dialog, shell, Menu } from "electron";
-import {
-  OVERLAY_WINDOW_OPTS,
-} from "electron-overlay-window";
+import { OVERLAY_WINDOW_OPTS } from "electron-overlay-window";
 import { DWM_OVERLAY_TITLE } from "./DwmOverlayController";
 import type { ServerEvents } from "../server";
 import type { Logger } from "../RemoteLogger";

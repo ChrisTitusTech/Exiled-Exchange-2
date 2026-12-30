@@ -1,4 +1,10 @@
-import { promises as fs, watch, watchFile, unwatchFile, type FSWatcher } from "fs";
+import {
+  promises as fs,
+  watch,
+  watchFile,
+  unwatchFile,
+  type FSWatcher,
+} from "fs";
 import path from "path";
 import { app } from "electron";
 import { guessFileLocation } from "./utils";
@@ -159,7 +165,10 @@ export class GameLogWatcher {
       });
       const createdWatcher = watcher;
       createdWatcher.on("error", () => {
-        if (this._state?.watcher === createdWatcher && !this._state.pollListener) {
+        if (
+          this._state?.watcher === createdWatcher &&
+          !this._state.pollListener
+        ) {
           this._state.watcher = null;
           createdWatcher.close();
           startPolling(this._state);

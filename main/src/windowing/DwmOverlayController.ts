@@ -266,7 +266,10 @@ export class DwmOverlayController extends EventEmitter {
     if (msg.type === "attach") {
       this.isAttached = true;
       this.updateOverlayBounds();
-      this.emit("attach", { hasAccess: undefined, isFullscreen: msg.isFullscreen });
+      this.emit("attach", {
+        hasAccess: undefined,
+        isFullscreen: msg.isFullscreen,
+      });
     } else if (
       msg.onActiveTag &&
       (msg.bounds.x !== prevBounds.x ||
@@ -282,11 +285,7 @@ export class DwmOverlayController extends EventEmitter {
       this.emit("tag-visibility", msg.onActiveTag);
     }
 
-    if (
-      prevOverlayFocused &&
-      !msg.overlayFocused &&
-      !msg.focused
-    ) {
+    if (prevOverlayFocused && !msg.overlayFocused && !msg.focused) {
       this.emit("overlay-focus-lost");
     }
 
