@@ -39,6 +39,17 @@ The ONLY official download sites are <https://kvan7.github.io/Exiled-Exchange-2/
 
 See [DEVELOPING.md](./DEVELOPING.md)
 
+### Linux (`dwm-titus`) setup
+
+When running on `dwm-titus` (X11), Exiled Exchange 2 automatically uses the native `dwm-overlay-watcher` backend so the overlay stays attached only while Path of Exile 2 is focused on an active tag and works with Proton `WM_TAKE_FOCUS` windows.
+
+1. Add the following rule to `~/.config/dwm-titus/window-rules.toml` so fullscreen Path of Exile 2 does not stack above the overlay:
+   ```toml
+   { title="Exiled Exchange 2 Overlay", alwaysontop=1 },
+   ```
+2. Optional (`picom`): add `"name = 'Exiled Exchange 2 Overlay'"` to `shadow-exclude`, `blur-background-exclude`, `rounded-corners-exclude`, and `fade-exclude` in `~/.config/picom/picom.conf` to avoid fade/shadow artifacts.
+3. GPU acceleration is enabled on Linux by default; pass `--disable-gpu` or set `EE2_DISABLE_GPU=1` if you need software rendering.
+
 ### Acknowledgments
 
 - [awakened-poe-trade](https://github.com/SnosMe/awakened-poe-trade)

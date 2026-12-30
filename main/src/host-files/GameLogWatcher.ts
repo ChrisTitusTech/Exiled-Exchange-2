@@ -106,39 +106,61 @@ export class GameLogWatcher {
     try {
       const file = await fs.open(logFile, "r");
       const stats = await file.stat();
-      let watcher: FSWatcher | null = null;
-      let usingPolling = false;
-      try {
-        watcher = watch(logFile, { persistent: false }, () => {
-          this.handleFileChange();
-        });
-        watcher.on("error", () => {
-          if (this._state?.path === logFile && !this._state.usingPolling) {
-            this._state.watcher?.close();
-            this._state.watcher = null;
-            this._state.usingPolling = true;
-            watchFile(logFile, { interval: 450 }, () => {
-              this.handleFileChange();
-            });
-          }
-        });
-      } catch {
-        usingPolling = true;
-        watchFile(logFile, { interval: 450 }, () => {
-          this.handleFileChange();
-        });
-      }
-      this._state = {
-        path: logFile,
-        file,
-        offset: stats.size,
-        isReading: false,
-        readBuff: Buffer.allocUnsafe(64 * 1024),
-        watcher,
-        usingPolling,
-      };
+      this._state = this.buildWatchState(logFile, file, stats.size);
     } catch {
       this.logger.write("error [GameLogWatcher] Failed to watch file.");
+    }
+  }
+
+  private buildWatchState(logFile: string, file: fs.FileHandle, offset: number) {
+    let watcher: FSWatcher | null = null;
+    let usingPolling = false;
+    try {
+      watcher = watch(logFile, { persistent: false }, (eventType) => {
+        if (eventType === "rename") {
+          void this.reopenState(logFile);
+        } else {
+          this.handleFileChange();
+        }
+      });
+      watcher.on("error", () => {
+        if (this._state?.path === logFile && !this._state.usingPolling) {
+          this._state.watcher?.close();
+          this._state.watcher = null;
+          this._state.usingPolling = true;
+          watchFile(logFile, { interval: 450 }, () => {
+            this.handleFileChange();
+          });
+        }
+      });
+    } catch {
+      usingPolling = true;
+      watchFile(logFile, { interval: 450 }, () => {
+        this.handleFileChange();
+      });
+    }
+    return {
+      path: logFile,
+      file,
+      offset,
+      isReading: false,
+      readBuff: Buffer.allocUnsafe(64 * 1024),
+      watcher,
+      usingPolling,
+    };
+  }
+
+  private async reopenState(logFile: string) {
+    if (this._wantedPath === null || this._state?.path !== logFile) return;
+    await this.closeState();
+    try {
+      const file = await fs.open(logFile, "r");
+      this._state = this.buildWatchState(logFile, file, 0);
+      this.handleFileChange();
+    } catch {
+      this.logger.write(
+        "warn [GameLogWatcher] Log file rotated; failed to reopen.",
+      );
     }
   }
 

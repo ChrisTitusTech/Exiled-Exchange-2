@@ -774,6 +774,7 @@ int main(int argc, char **argv) {
   int x11_fd = ConnectionNumber(dpy);
   char stdin_buf[MAX_LINE_LEN];
   size_t stdin_len = 0;
+  bool discarding_line = false;
 
   while (true) {
     while (XPending(dpy) > 0) {
@@ -798,8 +799,15 @@ int main(int argc, char **argv) {
     }
 
     if (FD_ISSET(STDIN_FILENO, &rfds)) {
-      ssize_t n = read(STDIN_FILENO, stdin_buf + stdin_len,
-                       sizeof(stdin_buf) - stdin_len - 1);
+      size_t avail = sizeof(stdin_buf) - stdin_len - 1;
+      if (avail == 0) {
+        discarding_line = true;
+        stdin_len = 0;
+        stdin_buf[0] = '\0';
+        avail = sizeof(stdin_buf) - 1;
+      }
+
+      ssize_t n = read(STDIN_FILENO, stdin_buf + stdin_len, avail);
       if (n <= 0) {
         break;
       }
@@ -807,6 +815,17 @@ int main(int argc, char **argv) {
       stdin_buf[stdin_len] = '\0';
 
       char *line_start = stdin_buf;
+      if (discarding_line) {
+        char *nl = strchr(line_start, '\n');
+        if (!nl) {
+          stdin_len = 0;
+          stdin_buf[0] = '\0';
+          continue;
+        }
+        discarding_line = false;
+        line_start = nl + 1;
+      }
+
       char *nl = NULL;
       while ((nl = strchr(line_start, '\n')) != NULL) {
         *nl = '\0';

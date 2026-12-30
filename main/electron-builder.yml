@@ -12,9 +12,6 @@ files:
     filter: ["main.js", "vision.js"]
   - from: "../renderer/dist"
     to: "."
-extraResources:
-  - from: "dist/dwm-overlay-watcher"
-    to: "dwm-overlay-watcher"
 extraMetadata:
   main: "main.js"
 nsis:
@@ -27,6 +24,9 @@ win:
 linux:
   target:
     - "AppImage"
+  extraResources:
+    - from: "dist/dwm-overlay-watcher"
+      to: "dwm-overlay-watcher"
 mac:
   target:
     - target: "dmg"

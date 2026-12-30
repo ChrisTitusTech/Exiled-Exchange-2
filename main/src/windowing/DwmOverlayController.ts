@@ -74,7 +74,8 @@ export class DwmOverlayController extends EventEmitter {
     if (this.isInitialized) {
       if (this.currentTitle !== targetWindowTitle) {
         this.currentTitle = targetWindowTitle;
-        this.sendCommand(`set_title ${targetWindowTitle}`);
+        const safeTitle = targetWindowTitle.replace(/[\r\n]+/g, " ").trim();
+        this.sendCommand(`set_title ${safeTitle}`);
       }
       return;
     }
