@@ -8,13 +8,15 @@ const isDev = !process.argv.includes('--prod')
 
 if (process.platform === 'linux') {
   fs.mkdirSync('dist', { recursive: true })
+  const cc = process.env.CC || 'gcc'
   const gccResult = child_process.spawnSync(
-    'gcc',
+    cc,
     ['-O2', '-Wall', '-Wextra', 'native/dwm-overlay-watcher.c', '-o', 'dist/dwm-overlay-watcher', '-lX11'],
     { stdio: 'inherit' }
   )
   if (gccResult.status !== 0) {
-    throw new Error('Failed to compile native/dwm-overlay-watcher.c')
+    const detail = gccResult.error?.message ?? `exit status ${gccResult.status}`
+    throw new Error(`Failed to compile native/dwm-overlay-watcher.c (${detail})`)
   }
 }
 

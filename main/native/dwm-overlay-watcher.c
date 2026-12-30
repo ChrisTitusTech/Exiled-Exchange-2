@@ -63,6 +63,7 @@ static bool last_emitted_fullscreen = false;
 static bool last_emitted_on_active_tag = false;
 static bool last_emitted_focused = false;
 static bool last_emitted_overlay_focused = false;
+static bool pending_activate = false;
 
 static int x_error_handler(Display *display, XErrorEvent *event) {
   (void)display;
@@ -199,8 +200,8 @@ static bool get_window_title(Window wid, char *buf, size_t buf_size) {
 
   XTextProperty text_prop;
   if (XGetWMName(dpy, wid, &text_prop) && text_prop.value != NULL) {
-    size_t len = (size_t)text_prop.nitems;
-    if (len > 0) {
+    if (text_prop.format == 8 && text_prop.nitems > 0) {
+      size_t len = (size_t)text_prop.nitems;
       size_t copy_len = len < buf_size - 1 ? len : buf_size - 1;
       memcpy(buf, text_prop.value, copy_len);
       buf[copy_len] = '\0';
@@ -253,6 +254,9 @@ static bool window_is_self_or_descendant(Window candidate, Window ancestor) {
     }
     if (children) {
       XFree(children);
+    }
+    if (cur == tree_root) {
+      break;
     }
     cur = parent;
   }
@@ -643,6 +647,28 @@ static bool is_target_visible_now(void) {
   return compute_on_active_tag(target_win, bounds, is_viewable);
 }
 
+static void try_activate_overlay(void) {
+  if (overlay_win == None || !is_target_visible_now()) {
+    pending_activate = false;
+    return;
+  }
+  XWindowAttributes wa;
+  if (!XGetWindowAttributes(dpy, overlay_win, &wa)) {
+    pending_activate = false;
+    return;
+  }
+  configure_overlay_window();
+  if (wa.map_state != IsViewable) {
+    // Wait for Electron's XMapWindow on the other X11 connection to avoid BadMatch.
+    pending_activate = true;
+    return;
+  }
+  pending_activate = false;
+  XRaiseWindow(dpy, overlay_win);
+  XSetInputFocus(dpy, overlay_win, RevertToParent, CurrentTime);
+  XFlush(dpy);
+}
+
 static void handle_command(const char *line) {
   if (strcmp(line, "quit") == 0) {
     exit(0);
@@ -654,13 +680,9 @@ static void handle_command(const char *line) {
       XFlush(dpy);
     }
   } else if (strcmp(line, "activate") == 0) {
-    if (overlay_win != None && is_target_visible_now()) {
-      configure_overlay_window();
-      XRaiseWindow(dpy, overlay_win);
-      XSetInputFocus(dpy, overlay_win, RevertToParent, CurrentTime);
-      XFlush(dpy);
-    }
+    try_activate_overlay();
   } else if (strcmp(line, "focus_target") == 0) {
+    pending_activate = false;
     if (target_win != None && is_target_visible_now()) {
       XSetInputFocus(dpy, target_win, RevertToParent, CurrentTime);
       XFlush(dpy);
@@ -696,6 +718,11 @@ static void handle_x_event(const XEvent *ev) {
                                              : ev->xunmap.window;
     if (win == target_win) {
       evaluate_state(false);
+    } else if (win == overlay_win && ev->type == MapNotify &&
+               pending_activate) {
+      try_activate_overlay();
+    } else if (win == overlay_win && ev->type == UnmapNotify) {
+      pending_activate = false;
     }
     return;
   }
@@ -730,12 +757,14 @@ static void handle_x_event(const XEvent *ev) {
 }
 
 static Window parse_window_id(const char *arg) {
-  if (!arg || !arg[0] || strcmp(arg, "0") == 0 || strcmp(arg, "none") == 0) {
+  if (!arg || !arg[0] || arg[0] == '-' || strcmp(arg, "0") == 0 ||
+      strcmp(arg, "none") == 0) {
     return None;
   }
+  errno = 0;
   char *end = NULL;
   unsigned long val = strtoul(arg, &end, 0);
-  if (end == arg || *end != '\0') {
+  if (errno == ERANGE || end == arg || *end != '\0') {
     return None;
   }
   return (Window)val;
@@ -765,7 +794,7 @@ int main(int argc, char **argv) {
 
   configure_overlay_window();
   if (overlay_win != None) {
-    XSelectInput(dpy, overlay_win, FocusChangeMask);
+    XSelectInput(dpy, overlay_win, FocusChangeMask | StructureNotifyMask);
   }
   XSelectInput(dpy, root, PropertyChangeMask);
   evaluate_state(false);
@@ -808,7 +837,13 @@ int main(int argc, char **argv) {
       }
 
       ssize_t n = read(STDIN_FILENO, stdin_buf + stdin_len, avail);
-      if (n <= 0) {
+      if (n < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        break;
+      }
+      if (n == 0) {
         break;
       }
       stdin_len += (size_t)n;

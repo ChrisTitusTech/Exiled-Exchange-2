@@ -83,8 +83,23 @@ export class OverlayWindow {
       this.window.on("blur", () => {
         if (this.isInteractable && !this.isActivating) {
           this.isInteractable = false;
-          this.window?.setIgnoreMouseEvents(true);
-          this.poeWindow.isActive = this.poeWindow.targetHasFocus;
+          this.clearActivating();
+          if (this.window && !this.window.isDestroyed()) {
+            this.window.setIgnoreMouseEvents(true);
+          }
+          const gameFocused = this.poeWindow.targetHasFocus;
+          if (this.poeWindow.isActive !== gameFocused) {
+            this.poeWindow.isActive = gameFocused;
+          } else {
+            this.server.sendEventTo("broadcast", {
+              name: "MAIN->OVERLAY::focus-change",
+              payload: {
+                game: gameFocused,
+                overlay: false,
+                usingHotkey: false,
+              },
+            });
+          }
           this.syncWindowVisibility();
         }
       });
@@ -135,6 +150,7 @@ export class OverlayWindow {
 
   assertOverlayActive = () => {
     if (this.poeWindow.usesDwmBackend && !this.poeWindow.isOnActiveTag) {
+      this.isOverlayKeyUsed = false;
       return;
     }
     if (!this.isInteractable) {
@@ -148,7 +164,19 @@ export class OverlayWindow {
       this.onOverlayActive();
 
       this.poeWindow.activateOverlay();
-      this.poeWindow.isActive = false;
+      if (this.poeWindow.isActive) {
+        this.poeWindow.isActive = false;
+      } else if (this.poeWindow.usesDwmBackend) {
+        this.server.sendEventTo("broadcast", {
+          name: "MAIN->OVERLAY::focus-change",
+          payload: {
+            game: false,
+            overlay: true,
+            usingHotkey: this.isOverlayKeyUsed,
+          },
+        });
+        this.isOverlayKeyUsed = false;
+      }
     }
   };
 
@@ -157,11 +185,31 @@ export class OverlayWindow {
       this.isInteractable = false;
       this.clearActivating();
       this.poeWindow.focusTarget();
-      this.poeWindow.isActive = this.poeWindow.usesDwmBackend
-        ? this.poeWindow.targetHasFocus
-        : true;
-
-      this.onGameActive();
+      if (this.poeWindow.usesDwmBackend) {
+        const gameFocused = this.poeWindow.targetHasFocus;
+        const usingHotkey = this.isOverlayKeyUsed;
+        this.isOverlayKeyUsed = false;
+        if (this.poeWindow.isActive !== gameFocused) {
+          this.poeWindow.isActive = gameFocused;
+        } else {
+          this.server.sendEventTo("broadcast", {
+            name: "MAIN->OVERLAY::focus-change",
+            payload: {
+              game: gameFocused,
+              overlay: false,
+              usingHotkey,
+            },
+          });
+        }
+        // Keep visible while target is on the active tag and widgets want display;
+        // watcher FocusIn/FocusOut will hide if focus actually leaves both windows.
+        if (!this.poeWindow.isOnActiveTag || !this.shouldShowOverlay) {
+          this.syncWindowVisibility();
+        }
+      } else {
+        this.poeWindow.isActive = true;
+        this.onGameActive();
+      }
     }
   };
 
@@ -352,9 +400,10 @@ export class OverlayWindow {
       this.window.setIgnoreMouseEvents(!this.isInteractable);
       if (!this.window.isVisible()) {
         this.window.showInactive();
+      } else {
+        this.poeWindow.configureOverlay();
+        this.poeWindow.raiseOverlay();
       }
-      this.poeWindow.configureOverlay();
-      this.poeWindow.raiseOverlay();
       return;
     }
 

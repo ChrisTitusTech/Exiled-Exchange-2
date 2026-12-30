@@ -32,21 +32,26 @@ const POSSIBLE_PATH =
           ]
         : [];
 
+interface WatchState {
+  offset: number;
+  ino: number;
+  path: string;
+  file: fs.FileHandle;
+  isReading: boolean;
+  readBuff: Buffer;
+  watcher: FSWatcher | null;
+  usingPolling: boolean;
+}
+
 export class GameLogWatcher {
   private _wantedPath: string | null = null;
+  private generation = 0;
+  private isReopening = false;
   get actualPath() {
     return this._state?.path ?? null;
   }
 
-  private _state: {
-    offset: number;
-    path: string;
-    file: fs.FileHandle;
-    isReading: boolean;
-    readBuff: Buffer;
-    watcher: FSWatcher | null;
-    usingPolling: boolean;
-  } | null = null;
+  private _state: WatchState | null = null;
 
   constructor(
     private server: ServerEvents,
@@ -104,15 +109,25 @@ export class GameLogWatcher {
     }
 
     try {
+      const gen = this.generation;
       const file = await fs.open(logFile, "r");
       const stats = await file.stat();
-      this._state = this.buildWatchState(logFile, file, stats.size);
+      if (gen !== this.generation || this._wantedPath === null) {
+        await file.close().catch(() => {});
+        return;
+      }
+      this._state = this.buildWatchState(logFile, file, stats.size, stats.ino);
     } catch {
       this.logger.write("error [GameLogWatcher] Failed to watch file.");
     }
   }
 
-  private buildWatchState(logFile: string, file: fs.FileHandle, offset: number) {
+  private buildWatchState(
+    logFile: string,
+    file: fs.FileHandle,
+    offset: number,
+    ino: number,
+  ): WatchState {
     let watcher: FSWatcher | null = null;
     let usingPolling = false;
     try {
@@ -123,10 +138,11 @@ export class GameLogWatcher {
           this.handleFileChange();
         }
       });
-      watcher.on("error", () => {
-        if (this._state?.path === logFile && !this._state.usingPolling) {
-          this._state.watcher?.close();
+      const createdWatcher = watcher;
+      createdWatcher.on("error", () => {
+        if (this._state?.watcher === createdWatcher && !this._state.usingPolling) {
           this._state.watcher = null;
+          createdWatcher.close();
           this._state.usingPolling = true;
           watchFile(logFile, { interval: 450 }, () => {
             this.handleFileChange();
@@ -143,6 +159,7 @@ export class GameLogWatcher {
       path: logFile,
       file,
       offset,
+      ino,
       isReading: false,
       readBuff: Buffer.allocUnsafe(64 * 1024),
       watcher,
@@ -151,20 +168,80 @@ export class GameLogWatcher {
   }
 
   private async reopenState(logFile: string) {
-    if (this._wantedPath === null || this._state?.path !== logFile) return;
-    await this.closeState();
+    if (
+      this.isReopening ||
+      this._wantedPath === null ||
+      this._state?.path !== logFile
+    ) {
+      return;
+    }
+    this.isReopening = true;
+    const prevIno = this._state.ino;
+    const prevOffset = this._state.offset;
+    const gen = ++this.generation;
     try {
+      await this.closeState(false);
+      if (gen !== this.generation || this._wantedPath === null) return;
       const file = await fs.open(logFile, "r");
-      this._state = this.buildWatchState(logFile, file, 0);
+      const stats = await file.stat();
+      if (gen !== this.generation || this._wantedPath === null) {
+        await file.close().catch(() => {});
+        return;
+      }
+      const nextOffset =
+        stats.ino === prevIno && stats.size >= prevOffset ? prevOffset : 0;
+      this._state = this.buildWatchState(logFile, file, nextOffset, stats.ino);
       this.handleFileChange();
     } catch {
-      this.logger.write(
-        "warn [GameLogWatcher] Log file rotated; failed to reopen.",
-      );
+      if (gen === this.generation && this._wantedPath !== null) {
+        let reopened = false;
+        watchFile(logFile, { interval: 450 }, async () => {
+          if (reopened || gen !== this.generation || this._wantedPath === null) {
+            unwatchFile(logFile);
+            return;
+          }
+          try {
+            const file = await fs.open(logFile, "r");
+            const stats = await file.stat();
+            if (
+              reopened ||
+              gen !== this.generation ||
+              this._wantedPath === null
+            ) {
+              await file.close().catch(() => {});
+              unwatchFile(logFile);
+              return;
+            }
+            reopened = true;
+            unwatchFile(logFile);
+            const nextOffset =
+              stats.ino === prevIno && stats.size >= prevOffset
+                ? prevOffset
+                : 0;
+            this._state = this.buildWatchState(
+              logFile,
+              file,
+              nextOffset,
+              stats.ino,
+            );
+            this.handleFileChange();
+          } catch {
+            // File still absent during rotation; retry on next poll tick.
+          }
+        });
+        this.logger.write(
+          "warn [GameLogWatcher] Log file rotated; polling until recreated.",
+        );
+      }
+    } finally {
+      this.isReopening = false;
     }
   }
 
-  private async closeState() {
+  private async closeState(bumpGeneration = true) {
+    if (bumpGeneration) {
+      this.generation += 1;
+    }
     if (!this._state) return;
     const state = this._state;
     this._state = null;
@@ -174,52 +251,54 @@ export class GameLogWatcher {
     if (state.usingPolling) {
       unwatchFile(state.path);
     }
-    await state.file.close();
+    try {
+      await state.file.close();
+    } catch {
+      // Ignore close errors during teardown/rotation.
+    }
   }
 
   private handleFileChange() {
     if (this._state && !this._state.isReading) {
       this._state.isReading = true;
-      this.readToEOF();
+      void this.readToEOF(this._state);
     }
   }
 
-  private async readToEOF() {
-    if (!this._state) return;
-
-    const state = this._state;
+  private async readToEOF(state = this._state) {
+    if (!state) return;
     const { file, readBuff } = state;
     try {
-      const stats = await file.stat();
-      if (stats.size < state.offset) {
-        state.offset = 0;
-      }
-      const { bytesRead } = await file.read(
-        readBuff,
-        0,
-        readBuff.length,
-        state.offset,
-      );
+      while (this._state === state) {
+        const stats = await file.stat();
+        if (this._state !== state) break;
+        if (stats.size < state.offset) {
+          state.offset = 0;
+        }
+        const { bytesRead } = await file.read(
+          readBuff,
+          0,
+          readBuff.length,
+          state.offset,
+        );
+        if (this._state !== state || bytesRead === 0) break;
 
-      if (bytesRead) {
         const str = readBuff.toString("utf8", 0, bytesRead);
         const lines = str
           .split("\n")
           .map((line) => line.trim())
           .filter((line) => line.length);
-        this.server.sendEventTo("broadcast", {
-          name: "MAIN->CLIENT::game-log",
-          payload: { lines },
-        });
-      }
-
-      if (bytesRead) {
+        if (lines.length > 0) {
+          this.server.sendEventTo("broadcast", {
+            name: "MAIN->CLIENT::game-log",
+            payload: { lines },
+          });
+        }
         state.offset += bytesRead;
-        await this.readToEOF();
-      } else {
-        state.isReading = false;
       }
     } catch {
+      // Read/stat error (e.g. concurrent rotation); release reader flag.
+    } finally {
       state.isReading = false;
     }
   }

@@ -1,7 +1,8 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
+import type { Readable, Writable } from "node:stream";
 import { app, screen, type BrowserWindow, type Rectangle } from "electron";
 
 export const DWM_OVERLAY_TITLE = "Exiled Exchange 2 Overlay";
@@ -39,11 +40,18 @@ function resolveWatcherBinary(): string | null {
     path.join(app.getAppPath(), "dist", "dwm-overlay-watcher"),
   ];
   for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) {
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
       return candidate;
+    } catch {
+      // keep searching
     }
   }
   return null;
+}
+
+function sanitizeTitle(title: string): string {
+  return title.replace(/[\r\n\0]+/g, " ").trim();
 }
 
 function getNativeWindowId(window: BrowserWindow): number {
@@ -62,20 +70,21 @@ export class DwmOverlayController extends EventEmitter {
   public isAttached = false;
 
   private electronWindow?: BrowserWindow;
-  private watcher?: ChildProcessWithoutNullStreams;
+  private watcher?: ChildProcessByStdio<Writable, Readable, null>;
   private stdoutBuffer = "";
   private currentTitle = "";
   private isInitialized = false;
+  private isDisposed = false;
 
   attachByTitle(
     electronWindow: BrowserWindow | undefined,
     targetWindowTitle: string,
   ) {
+    const cleanTitle = sanitizeTitle(targetWindowTitle);
     if (this.isInitialized) {
-      if (this.currentTitle !== targetWindowTitle) {
-        this.currentTitle = targetWindowTitle;
-        const safeTitle = targetWindowTitle.replace(/[\r\n]+/g, " ").trim();
-        this.sendCommand(`set_title ${safeTitle}`);
+      if (this.currentTitle !== cleanTitle) {
+        this.currentTitle = cleanTitle;
+        this.sendCommand(`set_title ${cleanTitle}`);
       }
       return;
     }
@@ -86,15 +95,24 @@ export class DwmOverlayController extends EventEmitter {
       return;
     }
 
+    this.isDisposed = false;
     this.isInitialized = true;
     this.electronWindow = electronWindow;
-    this.currentTitle = targetWindowTitle;
+    this.currentTitle = cleanTitle;
 
     const overlayWid = electronWindow ? getNativeWindowId(electronWindow) : 0;
-    const proc = spawn(binary, [String(overlayWid), targetWindowTitle], {
-      stdio: ["pipe", "pipe", "pipe"],
+    const proc = spawn(binary, [String(overlayWid), cleanTitle], {
+      stdio: ["pipe", "pipe", "ignore"],
     });
     this.watcher = proc;
+
+    proc.on("error", () => {
+      this.watcher = undefined;
+      this.isInitialized = false;
+    });
+    proc.stdin.on("error", () => {
+      // Ignore EPIPE when child exits concurrently with a command write.
+    });
 
     app.once("before-quit", () => {
       this.dispose();
@@ -116,6 +134,10 @@ export class DwmOverlayController extends EventEmitter {
 
     proc.on("exit", () => {
       this.watcher = undefined;
+      this.stdoutBuffer = "";
+      if (!this.isDisposed) {
+        this.isInitialized = false;
+      }
       if (this.isAttached) {
         this.isAttached = false;
         this.targetHasFocus = false;
@@ -137,19 +159,28 @@ export class DwmOverlayController extends EventEmitter {
   }
 
   activateOverlay() {
-    if (!this.electronWindow || !this.targetOnActiveTag) return;
+    if (
+      !this.electronWindow ||
+      this.electronWindow.isDestroyed() ||
+      !this.targetOnActiveTag
+    ) {
+      return;
+    }
     this.electronWindow.setIgnoreMouseEvents(false);
     this.sendCommand("activate");
   }
 
   focusTarget() {
-    this.electronWindow?.setIgnoreMouseEvents(true);
+    if (this.electronWindow && !this.electronWindow.isDestroyed()) {
+      this.electronWindow.setIgnoreMouseEvents(true);
+    }
     this.sendCommand("focus_target");
   }
 
   updateOverlayBounds() {
     if (
       !this.electronWindow ||
+      this.electronWindow.isDestroyed() ||
       !this.targetOnActiveTag ||
       this.targetBounds.width <= 0 ||
       this.targetBounds.height <= 0
@@ -157,33 +188,30 @@ export class DwmOverlayController extends EventEmitter {
       return;
     }
 
-    const tl = screen.screenToDipPoint({
-      x: this.targetBounds.x,
-      y: this.targetBounds.y,
-    });
-    const br = screen.screenToDipPoint({
-      x: this.targetBounds.x + this.targetBounds.width,
-      y: this.targetBounds.y + this.targetBounds.height,
-    });
-
+    const dipBounds = screen.screenToDipRect(
+      this.electronWindow,
+      this.targetBounds,
+    );
     this.electronWindow.setBounds({
-      x: tl.x,
-      y: tl.y,
-      width: Math.max(1, br.x - tl.x),
-      height: Math.max(1, br.y - tl.y),
+      x: dipBounds.x,
+      y: dipBounds.y,
+      width: Math.max(1, dipBounds.width),
+      height: Math.max(1, dipBounds.height),
     });
   }
 
   dispose() {
+    this.isDisposed = true;
     if (!this.watcher) return;
     this.sendCommand("quit");
     const proc = this.watcher;
     this.watcher = undefined;
-    setTimeout(() => {
-      if (!proc.killed) {
+    const timer = setTimeout(() => {
+      if (proc.exitCode === null && proc.signalCode === null) {
         proc.kill();
       }
     }, 150);
+    timer.unref();
   }
 
   private sendCommand(command: string) {

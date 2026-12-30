@@ -21,10 +21,19 @@ if (!app.requestSingleInstanceLock()) {
   app.exit();
 }
 
+const desktopSession =
+  `${process.env.XDG_CURRENT_DESKTOP ?? ""} ${process.env.DESKTOP_SESSION ?? ""}`.toLowerCase();
+const isDwmLinux =
+  process.platform === "linux" &&
+  process.env.XDG_SESSION_TYPE !== "wayland" &&
+  desktopSession.includes("dwm");
+const forceEnableGpu =
+  process.argv.includes("--enable-gpu") || process.env.EE2_ENABLE_GPU === "1";
+const forceDisableGpu =
+  process.argv.includes("--disable-gpu") || process.env.EE2_DISABLE_GPU === "1";
 const shouldDisableGpu =
-  process.argv.includes("--disable-gpu") ||
-  process.env.EE2_DISABLE_GPU === "1" ||
-  (process.platform !== "darwin" && process.platform !== "linux");
+  forceDisableGpu ||
+  (process.platform !== "darwin" && !isDwmLinux && !forceEnableGpu);
 
 if (shouldDisableGpu) {
   app.disableHardwareAcceleration();
