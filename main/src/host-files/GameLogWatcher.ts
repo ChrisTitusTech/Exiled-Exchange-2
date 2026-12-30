@@ -1,4 +1,4 @@
-import { promises as fs, watchFile, unwatchFile } from "fs";
+import { promises as fs, watch, watchFile, unwatchFile, type FSWatcher } from "fs";
 import path from "path";
 import { app } from "electron";
 import { guessFileLocation } from "./utils";
@@ -44,6 +44,8 @@ export class GameLogWatcher {
     file: fs.FileHandle;
     isReading: boolean;
     readBuff: Buffer;
+    watcher: FSWatcher | null;
+    usingPolling: boolean;
   } | null = null;
 
   constructor(
@@ -71,21 +73,13 @@ export class GameLogWatcher {
   async restart(logFile: string, readLog: boolean) {
     if (!readLog) {
       this.logger.write("info [GameLogWatcher] disabled");
-      if (this._state) {
-        unwatchFile(this._state.path);
-        await this._state.file.close();
-        this._state = null;
-      }
+      await this.closeState();
       return;
     }
 
     if (this._wantedPath !== logFile) {
       this._wantedPath = logFile;
-      if (this._state) {
-        unwatchFile(this._state.path);
-        await this._state.file.close();
-        this._state = null;
-      }
+      await this.closeState();
     } else {
       return;
     }
@@ -112,17 +106,53 @@ export class GameLogWatcher {
     try {
       const file = await fs.open(logFile, "r");
       const stats = await file.stat();
-      watchFile(logFile, { interval: 450 }, this.handleFileChange.bind(this));
+      let watcher: FSWatcher | null = null;
+      let usingPolling = false;
+      try {
+        watcher = watch(logFile, { persistent: false }, () => {
+          this.handleFileChange();
+        });
+        watcher.on("error", () => {
+          if (this._state?.path === logFile && !this._state.usingPolling) {
+            this._state.watcher?.close();
+            this._state.watcher = null;
+            this._state.usingPolling = true;
+            watchFile(logFile, { interval: 450 }, () => {
+              this.handleFileChange();
+            });
+          }
+        });
+      } catch {
+        usingPolling = true;
+        watchFile(logFile, { interval: 450 }, () => {
+          this.handleFileChange();
+        });
+      }
       this._state = {
         path: logFile,
         file,
         offset: stats.size,
         isReading: false,
         readBuff: Buffer.allocUnsafe(64 * 1024),
+        watcher,
+        usingPolling,
       };
     } catch {
       this.logger.write("error [GameLogWatcher] Failed to watch file.");
     }
+  }
+
+  private async closeState() {
+    if (!this._state) return;
+    const state = this._state;
+    this._state = null;
+    if (state.watcher) {
+      state.watcher.close();
+    }
+    if (state.usingPolling) {
+      unwatchFile(state.path);
+    }
+    await state.file.close();
   }
 
   private handleFileChange() {
@@ -135,26 +165,40 @@ export class GameLogWatcher {
   private async readToEOF() {
     if (!this._state) return;
 
-    const { file, readBuff, offset } = this._state;
-    const { bytesRead } = await file.read(readBuff, 0, readBuff.length, offset);
+    const state = this._state;
+    const { file, readBuff } = state;
+    try {
+      const stats = await file.stat();
+      if (stats.size < state.offset) {
+        state.offset = 0;
+      }
+      const { bytesRead } = await file.read(
+        readBuff,
+        0,
+        readBuff.length,
+        state.offset,
+      );
 
-    if (bytesRead) {
-      const str = readBuff.toString("utf8", 0, bytesRead);
-      const lines = str
-        .split("\n")
-        .map((line) => line.trim())
-        .filter((line) => line.length);
-      this.server.sendEventTo("broadcast", {
-        name: "MAIN->CLIENT::game-log",
-        payload: { lines },
-      });
-    }
+      if (bytesRead) {
+        const str = readBuff.toString("utf8", 0, bytesRead);
+        const lines = str
+          .split("\n")
+          .map((line) => line.trim())
+          .filter((line) => line.length);
+        this.server.sendEventTo("broadcast", {
+          name: "MAIN->CLIENT::game-log",
+          payload: { lines },
+        });
+      }
 
-    if (bytesRead) {
-      this._state.offset += bytesRead;
-      this.readToEOF();
-    } else {
-      this._state.isReading = false;
+      if (bytesRead) {
+        state.offset += bytesRead;
+        await this.readToEOF();
+      } else {
+        state.isReading = false;
+      }
+    } catch {
+      state.isReading = false;
     }
   }
 }

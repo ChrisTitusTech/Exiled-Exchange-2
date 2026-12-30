@@ -7,9 +7,9 @@ import {
 } from "./DwmOverlayController";
 
 export interface GameWindow {
-  on(event: "active-change", listener: (isActive: boolean) => void): this;
-  on(event: "tag-visibility", listener: (isVisible: boolean) => void): this;
-  on(event: "overlay-focus-lost", listener: () => void): this;
+  on: ((event: "active-change", listener: (isActive: boolean) => void) => this) &
+    ((event: "tag-visibility", listener: (isVisible: boolean) => void) => this) &
+    ((event: "overlay-focus-lost", listener: () => void) => this);
 }
 export class GameWindow extends EventEmitter {
   public readonly usesDwmBackend: boolean;

@@ -54,6 +54,7 @@ export class OverlayWindow {
             frame: false,
             show: false,
             transparent: true,
+            backgroundColor: "#00000000",
             resizable: false,
             hasShadow: false,
             alwaysOnTop: false,
@@ -89,13 +90,17 @@ export class OverlayWindow {
       });
     }
 
-    this.window.setMenu(
-      Menu.buildFromTemplate([
-        { role: "editMenu" },
-        { role: "reload" },
-        { role: "toggleDevTools" },
-      ]),
-    );
+    if (process.env.VITE_DEV_SERVER_URL || !this.poeWindow.usesDwmBackend) {
+      this.window.setMenu(
+        Menu.buildFromTemplate([
+          { role: "editMenu" },
+          { role: "reload" },
+          { role: "toggleDevTools" },
+        ]),
+      );
+    } else {
+      this.window.setMenu(null);
+    }
 
     this.window.webContents.on("before-input-event", this.handleExtraCommands);
     this.window.webContents.on(

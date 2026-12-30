@@ -21,7 +21,12 @@ if (!app.requestSingleInstanceLock()) {
   app.exit();
 }
 
-if (process.platform !== "darwin") {
+const shouldDisableGpu =
+  process.argv.includes("--disable-gpu") ||
+  process.env.EE2_DISABLE_GPU === "1" ||
+  (process.platform !== "darwin" && process.platform !== "linux");
+
+if (shouldDisableGpu) {
   app.disableHardwareAcceleration();
 }
 app.enableSandbox();
@@ -132,8 +137,8 @@ let tray: AppTray;
         overlay.loadAppPage(port);
         tray.serverPort = port;
       },
-      // fixes(linux): window is black instead of transparent
-      process.platform === "linux" ? 1000 : 0,
+      // Software rendering on Linux needs a brief delay to avoid a black transparent frame
+      process.platform === "linux" && shouldDisableGpu ? 1000 : 100,
     );
   });
 })();
