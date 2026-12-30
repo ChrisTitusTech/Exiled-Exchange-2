@@ -1,9 +1,9 @@
 import path from "path";
 import { BrowserWindow, dialog, shell, Menu } from "electron";
 import {
-  OverlayController,
   OVERLAY_WINDOW_OPTS,
 } from "electron-overlay-window";
+import { DWM_OVERLAY_TITLE } from "./DwmOverlayController";
 import type { ServerEvents } from "../server";
 import type { Logger } from "../RemoteLogger";
 import type { GameWindow } from "./GameWindow";
@@ -16,6 +16,8 @@ export class OverlayWindow {
   private isOverlayKeyUsed = false;
   private shouldShowOverlay = true;
   private hideOverlayOnBlur = false;
+  private isActivating = false;
+  private activationTimer?: NodeJS.Timeout;
 
   constructor(
     private server: ServerEvents,
@@ -27,6 +29,7 @@ export class OverlayWindow {
       this.assertGameActive,
     );
     this.poeWindow.on("active-change", this.handlePoeWindowActiveChange);
+    this.poeWindow.on("tag-visibility", this.handlePoeTagVisibilityChange);
     this.poeWindow.onAttach(this.handleOverlayAttached);
 
     this.server.onEventAnyClient("CLIENT->MAIN::used-recently", (e) => {
@@ -42,7 +45,19 @@ export class OverlayWindow {
 
     this.window = new BrowserWindow({
       icon: path.join(__dirname, process.env.STATIC!, "icon.png"),
-      ...OVERLAY_WINDOW_OPTS,
+      ...(this.poeWindow.usesDwmBackend
+        ? {
+            title: DWM_OVERLAY_TITLE,
+            fullscreenable: true,
+            skipTaskbar: false,
+            frame: false,
+            show: false,
+            transparent: true,
+            resizable: false,
+            hasShadow: false,
+            alwaysOnTop: false,
+          }
+        : OVERLAY_WINDOW_OPTS),
       width: 800,
       height: 600,
       webPreferences: {
@@ -51,6 +66,27 @@ export class OverlayWindow {
         spellcheck: false,
       },
     });
+
+    if (this.poeWindow.usesDwmBackend) {
+      this.window.on("page-title-updated", (event) => {
+        event.preventDefault();
+      });
+      this.window.on("show", () => {
+        this.poeWindow.configureOverlay();
+        this.poeWindow.raiseOverlay();
+      });
+      this.window.on("focus", () => {
+        this.clearActivating();
+      });
+      this.window.on("blur", () => {
+        if (this.isInteractable && !this.isActivating) {
+          this.isInteractable = false;
+          this.window?.setIgnoreMouseEvents(true);
+          this.poeWindow.isActive = this.poeWindow.targetHasFocus;
+          this.syncWindowVisibility();
+        }
+      });
+    }
 
     this.window.setMenu(
       Menu.buildFromTemplate([
@@ -92,12 +128,20 @@ export class OverlayWindow {
   }
 
   assertOverlayActive = () => {
+    if (this.poeWindow.usesDwmBackend && !this.poeWindow.isOnActiveTag) {
+      return;
+    }
     if (!this.isInteractable) {
       this.isInteractable = true;
+      if (this.poeWindow.usesDwmBackend) {
+        this.isActivating = true;
+        if (this.activationTimer) clearTimeout(this.activationTimer);
+        this.activationTimer = setTimeout(this.clearActivating, 250);
+      }
 
       this.onOverlayActive();
 
-      OverlayController.activateOverlay();
+      this.poeWindow.activateOverlay();
       this.poeWindow.isActive = false;
     }
   };
@@ -105,10 +149,21 @@ export class OverlayWindow {
   assertGameActive = () => {
     if (this.isInteractable) {
       this.isInteractable = false;
-      OverlayController.focusTarget();
-      this.poeWindow.isActive = true;
+      this.clearActivating();
+      this.poeWindow.focusTarget();
+      this.poeWindow.isActive = this.poeWindow.usesDwmBackend
+        ? this.poeWindow.targetHasFocus
+        : true;
 
       this.onGameActive();
+    }
+  };
+
+  private clearActivating = () => {
+    this.isActivating = false;
+    if (this.activationTimer) {
+      clearTimeout(this.activationTimer);
+      this.activationTimer = undefined;
     }
   };
 
@@ -189,9 +244,37 @@ export class OverlayWindow {
     this.syncWindowVisibility();
   };
 
+  private handlePoeTagVisibilityChange = (isVisible: boolean) => {
+    if (!this.poeWindow.usesDwmBackend) return;
+    if (!isVisible) {
+      this.isInteractable = false;
+      this.clearActivating();
+      this.window?.setIgnoreMouseEvents(true);
+      this.server.sendEventTo("broadcast", {
+        name: "MAIN->OVERLAY::focus-change",
+        payload: {
+          game: false,
+          overlay: false,
+          usingHotkey: false,
+        },
+      });
+    }
+    this.syncWindowVisibility();
+  };
+
   private handlePoeWindowActiveChange = (isActive: boolean) => {
     if (isActive && this.isInteractable) {
       this.isInteractable = false;
+      this.clearActivating();
+    } else if (
+      this.poeWindow.usesDwmBackend &&
+      !isActive &&
+      this.isInteractable &&
+      !this.poeWindow.targetHasFocus
+    ) {
+      this.isInteractable = false;
+      this.clearActivating();
+      this.window?.setIgnoreMouseEvents(true);
     }
     this.server.sendEventTo("broadcast", {
       name: "MAIN->OVERLAY::focus-change",
@@ -206,7 +289,23 @@ export class OverlayWindow {
   };
 
   private syncWindowVisibility() {
-    if (!this.window || !this.hideOverlayOnBlur) return;
+    if (!this.window) return;
+
+    if (this.poeWindow.usesDwmBackend) {
+      const shouldBeVisible =
+        this.poeWindow.isOnActiveTag &&
+        (this.isInteractable ||
+          (this.shouldShowOverlay && this.poeWindow.isActive));
+      if (shouldBeVisible) {
+        this.showOverlay();
+      } else if (this.window.isVisible()) {
+        this.window.setIgnoreMouseEvents(true);
+        this.window.hide();
+      }
+      return;
+    }
+
+    if (!this.hideOverlayOnBlur) return;
 
     if (
       this.isInteractable ||
@@ -219,8 +318,21 @@ export class OverlayWindow {
   }
 
   private showOverlay() {
-    if (!this.window || this.window.isVisible() || !this.hideOverlayOnBlur)
+    if (!this.window) return;
+
+    if (this.poeWindow.usesDwmBackend) {
+      if (!this.poeWindow.isOnActiveTag) return;
+      this.poeWindow.syncOverlayBounds();
+      this.window.setIgnoreMouseEvents(!this.isInteractable);
+      if (!this.window.isVisible()) {
+        this.window.showInactive();
+      }
+      this.poeWindow.configureOverlay();
+      this.poeWindow.raiseOverlay();
       return;
+    }
+
+    if (this.window.isVisible() || !this.hideOverlayOnBlur) return;
 
     this.window.showInactive();
     this.window.setAlwaysOnTop(true, "screen-saver");

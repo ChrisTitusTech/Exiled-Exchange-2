@@ -1,9 +1,22 @@
 // @ts-check
 import child_process from 'child_process'
+import fs from 'fs'
 import electron from 'electron'
 import esbuild from 'esbuild'
 
 const isDev = !process.argv.includes('--prod')
+
+if (process.platform === 'linux') {
+  fs.mkdirSync('dist', { recursive: true })
+  const gccResult = child_process.spawnSync(
+    'gcc',
+    ['-O2', '-Wall', '-Wextra', 'native/dwm-overlay-watcher.c', '-o', 'dist/dwm-overlay-watcher', '-lX11'],
+    { stdio: 'inherit' }
+  )
+  if (gccResult.status !== 0) {
+    throw new Error('Failed to compile native/dwm-overlay-watcher.c')
+  }
+}
 
 const electronRunner = (() => {
   /** @type {child_process.ChildProcess | null} */
