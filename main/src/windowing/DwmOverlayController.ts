@@ -12,6 +12,7 @@ export interface DwmOverlayStateEvent {
   isFullscreen: boolean;
   onActiveTag: boolean;
   focused: boolean;
+  overlayFocused: boolean;
 }
 
 type WatcherMessage =
@@ -56,6 +57,7 @@ function getNativeWindowId(window: BrowserWindow): number {
 export class DwmOverlayController extends EventEmitter {
   public targetBounds: Rectangle = { x: 0, y: 0, width: 0, height: 0 };
   public targetHasFocus = false;
+  public overlayHasFocus = false;
   public targetOnActiveTag = false;
   public isAttached = false;
 
@@ -116,6 +118,7 @@ export class DwmOverlayController extends EventEmitter {
       if (this.isAttached) {
         this.isAttached = false;
         this.targetHasFocus = false;
+        this.overlayHasFocus = false;
         this.targetOnActiveTag = false;
         this.emit("detach");
       }
@@ -203,6 +206,7 @@ export class DwmOverlayController extends EventEmitter {
     if (msg.type === "detach") {
       this.isAttached = false;
       this.targetHasFocus = false;
+      this.overlayHasFocus = false;
       this.targetOnActiveTag = false;
       this.emit("detach");
       return;
@@ -210,10 +214,12 @@ export class DwmOverlayController extends EventEmitter {
 
     const prevOnActiveTag = this.targetOnActiveTag;
     const prevFocused = this.targetHasFocus;
+    const prevOverlayFocused = this.overlayHasFocus;
     const prevBounds = this.targetBounds;
 
     this.targetOnActiveTag = msg.onActiveTag;
     this.targetHasFocus = msg.focused;
+    this.overlayHasFocus = msg.overlayFocused;
     if (msg.onActiveTag && msg.bounds.width > 0 && msg.bounds.height > 0) {
       this.targetBounds = msg.bounds;
     }
@@ -239,7 +245,19 @@ export class DwmOverlayController extends EventEmitter {
       this.emit("tag-visibility", msg.onActiveTag);
     }
 
-    if (msg.focused !== prevFocused || msg.type === "attach") {
+    if (
+      prevOverlayFocused &&
+      !msg.overlayFocused &&
+      !msg.focused
+    ) {
+      this.emit("overlay-focus-lost");
+    }
+
+    if (
+      msg.focused !== prevFocused ||
+      msg.overlayFocused !== prevOverlayFocused ||
+      msg.type === "attach"
+    ) {
       this.emit(msg.focused ? "focus" : "blur");
     }
   }

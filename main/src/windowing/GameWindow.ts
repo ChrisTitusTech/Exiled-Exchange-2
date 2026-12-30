@@ -9,6 +9,7 @@ import {
 export interface GameWindow {
   on(event: "active-change", listener: (isActive: boolean) => void): this;
   on(event: "tag-visibility", listener: (isVisible: boolean) => void): this;
+  on(event: "overlay-focus-lost", listener: () => void): this;
 }
 export class GameWindow extends EventEmitter {
   public readonly usesDwmBackend: boolean;
@@ -55,6 +56,10 @@ export class GameWindow extends EventEmitter {
     return OverlayController.targetHasFocus;
   }
 
+  get overlayHasFocus() {
+    return this.dwmController?.overlayHasFocus ?? false;
+  }
+
   get uiSidebarWidth() {
     // sidebar is 370px at 800x600
     const ratio = 370 / 600;
@@ -75,6 +80,9 @@ export class GameWindow extends EventEmitter {
             this._isOnActiveTag = isVisible;
             this.emit("tag-visibility", isVisible);
           }
+        });
+        this.dwmController.on("overlay-focus-lost", () => {
+          this.emit("overlay-focus-lost");
         });
         this.dwmController.on("detach", () => {
           if (this._isOnActiveTag) {

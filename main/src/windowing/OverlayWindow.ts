@@ -30,6 +30,7 @@ export class OverlayWindow {
     );
     this.poeWindow.on("active-change", this.handlePoeWindowActiveChange);
     this.poeWindow.on("tag-visibility", this.handlePoeTagVisibilityChange);
+    this.poeWindow.on("overlay-focus-lost", this.handleOverlayFocusLost);
     this.poeWindow.onAttach(this.handleOverlayAttached);
 
     this.server.onEventAnyClient("CLIENT->MAIN::used-recently", (e) => {
@@ -244,6 +245,24 @@ export class OverlayWindow {
     this.syncWindowVisibility();
   };
 
+  private handleOverlayFocusLost = () => {
+    if (!this.poeWindow.usesDwmBackend) return;
+    if (this.isInteractable && !this.isActivating) {
+      this.isInteractable = false;
+      this.clearActivating();
+      this.window?.setIgnoreMouseEvents(true);
+      this.server.sendEventTo("broadcast", {
+        name: "MAIN->OVERLAY::focus-change",
+        payload: {
+          game: false,
+          overlay: false,
+          usingHotkey: false,
+        },
+      });
+      this.syncWindowVisibility();
+    }
+  };
+
   private handlePoeTagVisibilityChange = (isVisible: boolean) => {
     if (!this.poeWindow.usesDwmBackend) return;
     if (!isVisible) {
@@ -270,7 +289,9 @@ export class OverlayWindow {
       this.poeWindow.usesDwmBackend &&
       !isActive &&
       this.isInteractable &&
-      !this.poeWindow.targetHasFocus
+      !this.isActivating &&
+      !this.poeWindow.targetHasFocus &&
+      !this.poeWindow.overlayHasFocus
     ) {
       this.isInteractable = false;
       this.clearActivating();

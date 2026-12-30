@@ -62,6 +62,7 @@ static Bounds last_emitted_bounds = {0, 0, 0, 0};
 static bool last_emitted_fullscreen = false;
 static bool last_emitted_on_active_tag = false;
 static bool last_emitted_focused = false;
+static bool last_emitted_overlay_focused = false;
 
 static int x_error_handler(Display *display, XErrorEvent *event) {
   (void)display;
@@ -101,17 +102,19 @@ static void emit_detach(void) {
   last_emitted_fullscreen = false;
   last_emitted_on_active_tag = false;
   last_emitted_focused = false;
+  last_emitted_overlay_focused = false;
 }
 
 static void emit_window_state(const char *event_type, Window wid, Bounds bounds,
                               bool is_fullscreen, bool on_active_tag,
-                              bool focused) {
+                              bool focused, bool overlay_focused) {
   printf("{\"type\":\"%s\",\"windowId\":%lu,\"bounds\":{\"x\":%d,\"y\":%d,"
          "\"width\":%u,\"height\":%u},\"isFullscreen\":%s,\"onActiveTag\":%s,"
-         "\"focused\":%s}\n",
+         "\"focused\":%s,\"overlayFocused\":%s}\n",
          event_type, (unsigned long)wid, bounds.x, bounds.y, bounds.width,
          bounds.height, is_fullscreen ? "true" : "false",
-         on_active_tag ? "true" : "false", focused ? "true" : "false");
+         on_active_tag ? "true" : "false", focused ? "true" : "false",
+         overlay_focused ? "true" : "false");
   fflush(stdout);
   has_emitted_state = true;
   last_emitted_target = wid;
@@ -119,6 +122,7 @@ static void emit_window_state(const char *event_type, Window wid, Bounds bounds,
   last_emitted_fullscreen = is_fullscreen;
   last_emitted_on_active_tag = on_active_tag;
   last_emitted_focused = focused;
+  last_emitted_overlay_focused = overlay_focused;
 }
 
 static void init_atoms(void) {
@@ -228,6 +232,64 @@ static Window get_active_window(void) {
   }
 
   return win;
+}
+
+static bool window_is_self_or_descendant(Window candidate, Window ancestor) {
+  if (candidate == None || ancestor == None || candidate == PointerRoot ||
+      candidate == root) {
+    return false;
+  }
+  Window cur = candidate;
+  for (int depth = 0; depth < 32 && cur != None && cur != root; depth++) {
+    if (cur == ancestor) {
+      return true;
+    }
+    Window tree_root = None;
+    Window parent = None;
+    Window *children = NULL;
+    unsigned int nchildren = 0;
+    if (!XQueryTree(dpy, cur, &tree_root, &parent, &children, &nchildren)) {
+      return false;
+    }
+    if (children) {
+      XFree(children);
+    }
+    cur = parent;
+  }
+  return false;
+}
+
+static void get_focus_flags(Window target, bool on_active_tag,
+                            bool *target_focused, bool *overlay_focused) {
+  *target_focused = false;
+  *overlay_focused = false;
+  if (!on_active_tag || target == None) {
+    return;
+  }
+
+  Window input_focus = None;
+  int revert = RevertToNone;
+  if (!XGetInputFocus(dpy, &input_focus, &revert)) {
+    input_focus = None;
+  }
+
+  // Prefer actual X11 input focus because Proton/Wine windows (e.g. Path of
+  // Exile 2) set WM_HINTS.input=False with WM_TAKE_FOCUS, so dwm-titus clears
+  // _NET_ACTIVE_WINDOW even while XGetInputFocus points directly at the game.
+  if (overlay_win != None &&
+      window_is_self_or_descendant(input_focus, overlay_win)) {
+    *overlay_focused = true;
+    return;
+  }
+  if (window_is_self_or_descendant(input_focus, target)) {
+    *target_focused = true;
+    return;
+  }
+  if (active_win == target &&
+      (input_focus == None || input_focus == PointerRoot ||
+       input_focus == root)) {
+    *target_focused = true;
+  }
 }
 
 static bool get_window_bounds(Window wid, Bounds *out, bool *is_viewable) {
@@ -518,7 +580,8 @@ static void evaluate_state(bool force_emit) {
     }
 
     target_win = candidate;
-    XSelectInput(dpy, target_win, PropertyChangeMask | StructureNotifyMask);
+    XSelectInput(dpy, target_win,
+                 PropertyChangeMask | StructureNotifyMask | FocusChangeMask);
 
     Bounds bounds = {0, 0, 0, 0};
     bool is_viewable = false;
@@ -530,9 +593,11 @@ static void evaluate_state(bool force_emit) {
 
     bool is_fs = get_is_fullscreen(target_win);
     bool on_active_tag = compute_on_active_tag(target_win, bounds, is_viewable);
-    bool focused = (active_win == target_win && on_active_tag);
+    bool focused = false;
+    bool overlay_focused = false;
+    get_focus_flags(target_win, on_active_tag, &focused, &overlay_focused);
     emit_window_state("attach", target_win, bounds, is_fs, on_active_tag,
-                      focused);
+                      focused, overlay_focused);
     return;
   }
 
@@ -546,7 +611,9 @@ static void evaluate_state(bool force_emit) {
 
   bool is_fs = get_is_fullscreen(target_win);
   bool on_active_tag = compute_on_active_tag(target_win, bounds, is_viewable);
-  bool focused = (active_win == target_win && on_active_tag);
+  bool focused = false;
+  bool overlay_focused = false;
+  get_focus_flags(target_win, on_active_tag, &focused, &overlay_focused);
 
   bool changed = !has_emitted_state || last_emitted_target != target_win ||
                  last_emitted_bounds.x != bounds.x ||
@@ -555,11 +622,12 @@ static void evaluate_state(bool force_emit) {
                  last_emitted_bounds.height != bounds.height ||
                  last_emitted_fullscreen != is_fs ||
                  last_emitted_on_active_tag != on_active_tag ||
-                 last_emitted_focused != focused;
+                 last_emitted_focused != focused ||
+                 last_emitted_overlay_focused != overlay_focused;
 
   if (force_emit || changed) {
     emit_window_state("state", target_win, bounds, is_fs, on_active_tag,
-                      focused);
+                      focused, overlay_focused);
   }
 }
 
@@ -632,6 +700,13 @@ static void handle_x_event(const XEvent *ev) {
     return;
   }
 
+  if (ev->type == FocusIn || ev->type == FocusOut) {
+    if (ev->xfocus.window == target_win || ev->xfocus.window == overlay_win) {
+      evaluate_state(false);
+    }
+    return;
+  }
+
   if (ev->type == PropertyNotify) {
     const XPropertyEvent *pe = &ev->xproperty;
     if (pe->window == root &&
@@ -689,6 +764,9 @@ int main(int argc, char **argv) {
   init_atoms();
 
   configure_overlay_window();
+  if (overlay_win != None) {
+    XSelectInput(dpy, overlay_win, FocusChangeMask);
+  }
   XSelectInput(dpy, root, PropertyChangeMask);
   evaluate_state(false);
   XFlush(dpy);
