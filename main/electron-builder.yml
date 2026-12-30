@@ -24,6 +24,9 @@ win:
 linux:
   target:
     - "AppImage"
+  extraResources:
+    - from: "dist/dwm-overlay-watcher"
+      to: "dwm-overlay-watcher"
 mac:
   target:
     - target: "dmg"

@@ -21,7 +21,21 @@ if (!app.requestSingleInstanceLock()) {
   app.exit();
 }
 
-if (process.platform !== "darwin") {
+const desktopSession =
+  `${process.env.XDG_CURRENT_DESKTOP ?? ""} ${process.env.DESKTOP_SESSION ?? ""}`.toLowerCase();
+const isDwmLinux =
+  process.platform === "linux" &&
+  process.env.XDG_SESSION_TYPE !== "wayland" &&
+  desktopSession.includes("dwm");
+const forceEnableGpu =
+  process.argv.includes("--enable-gpu") || process.env.EE2_ENABLE_GPU === "1";
+const forceDisableGpu =
+  process.argv.includes("--disable-gpu") || process.env.EE2_DISABLE_GPU === "1";
+const shouldDisableGpu =
+  forceDisableGpu ||
+  (process.platform !== "darwin" && !isDwmLinux && !forceEnableGpu);
+
+if (shouldDisableGpu) {
   app.disableHardwareAcceleration();
 }
 app.enableSandbox();
@@ -132,8 +146,8 @@ let tray: AppTray;
         overlay.loadAppPage(port);
         tray.serverPort = port;
       },
-      // fixes(linux): window is black instead of transparent
-      process.platform === "linux" ? 1000 : 0,
+      // Software rendering on Linux needs a brief delay to avoid a black transparent frame
+      process.platform === "linux" && shouldDisableGpu ? 1000 : 100,
     );
   });
 })();

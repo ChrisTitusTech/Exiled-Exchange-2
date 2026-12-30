@@ -22,16 +22,23 @@ module.exports = {
       rare: "#ffff77",
       unique: "#af6025",
 
+      // Matched to dwm-titus active Nord palette (themes.toml)
       gray: {
-        100: "#f7fafc",
-        200: "#edf2f7",
-        300: "#e2e8f0",
-        400: "#cbd5e0",
-        500: "#a0aec0",
-        600: "#718096",
-        700: "#4a5568",
-        800: "#2d3748",
-        900: "#1a202c",
+        100: "#eceff4",
+        200: "#d8dee9",
+        300: "#cbd5e1",
+        400: "#b8c4d4",
+        500: "#8896ae",
+        600: "#6b7a94",
+        700: "#3b4252",
+        800: "#2e3440",
+        900: "#242933",
+      },
+      nord: {
+        accent: "#81a1c1",
+        frost: "#88c0d0",
+        teal: "#8fbcbb",
+        border: "#4c566a",
       },
       red: {
         100: "#fff5f5",

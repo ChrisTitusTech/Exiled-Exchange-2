@@ -17,7 +17,7 @@ import OverlayWindow from "./overlay/OverlayWindow.vue";
 @tailwind utilities;
 
 .table-stripped tbody tr:nth-child(odd) {
-  background: #353f52;
+  background: #3b4252;
 }
 
 #app {
@@ -40,15 +40,21 @@ import OverlayWindow from "./overlay/OverlayWindow.vue";
 }
 
 ::-webkit-scrollbar {
-  width: 0.875rem;
+  width: 0.375rem;
+  height: 0.375rem;
 }
 
 ::-webkit-scrollbar-track {
-  -webkit-box-shadow: inset 0 0 0.375rem rgba(0, 0, 0, 0.3);
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  -webkit-box-shadow: inset 0 0 0.375rem rgba(0, 0, 0, 0.5);
+  background: #4c566a;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #81a1c1;
 }
 
 input[type="number"]::-webkit-inner-spin-button,
@@ -59,9 +65,20 @@ input[type="number"]::-webkit-outer-spin-button {
 .btn {
   @apply bg-gray-700;
   @apply px-2 py-1;
-  @apply text-gray-400;
+  @apply text-gray-200;
   @apply leading-none;
   @apply rounded;
+  border: 1px solid #4c566a;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+
+  &:hover {
+    background: #434c5e;
+    border-color: #81a1c1;
+    color: #eceff4;
+  }
 }
 
 .btn-icon {

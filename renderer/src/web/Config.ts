@@ -162,7 +162,7 @@ export interface Config {
 export const defaultConfig = (): Config => ({
   configVersion: 37,
   overlayKey: "Shift + Space",
-  overlayBackground: "rgba(129, 139, 149, 0.15)",
+  overlayBackground: "rgba(46, 52, 64, 0.25)",
   overlayBackgroundClose: true,
   overlayAlwaysClose: false,
   hideOverlayOnBlur: false,

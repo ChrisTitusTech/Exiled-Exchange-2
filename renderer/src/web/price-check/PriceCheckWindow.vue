@@ -15,7 +15,12 @@
     <div
       id="price-window"
       class="layout-column pointer-events-auto shrink-0 text-gray-200"
-      style="width: 28.75rem"
+      style="
+        width: 28.75rem;
+        border-left: 1px solid #4c566a;
+        border-right: 1px solid #4c566a;
+        box-shadow: 0 4px 18px rgba(0, 0, 0, 0.5);
+      "
     >
       <AppTitleBar
         @close="closePriceCheck"
@@ -53,7 +58,10 @@
         <i v-else-if="xchgRateLoading()" class="fas fa-dna fa-spin px-2" />
         <div v-else class="w-8" />
       </AppTitleBar>
-      <div class="layout-column min-h-0 grow bg-gray-800">
+      <div
+        class="layout-column min-h-0 grow"
+        style="background: rgba(46, 52, 64, 0.96)"
+      >
         <background-info />
         <check-position-circle
           v-if="showCheckPos"
